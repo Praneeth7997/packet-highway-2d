@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Packet Highway 2D</title>
+  <style>
+    body { margin:0; background:#050816; color:white; font-family:Arial; overflow:hidden; }
+    header { padding:14px 25px; background:#111827; }
+    h1 { margin:0; font-size:32px; }
+    #stats { color:#d1d5db; }
+
+    #dashboard, #alert {
+      padding:12px 25px;
+      background:#0f172a;
+      font-size:14px;
+      border-top:1px solid #334155;
+      border-bottom:1px solid #334155;
+    }
+
+    #alert { background:#14532d; font-weight:bold; }
+
+    #main { display:flex; }
+
+    #road {
+      position:relative; width:75vw; height:520px; margin-top:20px;
+      background:#1f2937; border-top:6px solid white; border-bottom:6px solid white;
+      overflow:hidden;
+    }
+
+    .lane {
+      position:relative; height:104px;
+      border-bottom:2px dashed #9ca3af; box-sizing:border-box;
+    }
+
+    .lane::after {
+      content:""; position:absolute; top:52px; left:0; width:100%;
+      border-top:2px dashed #facc15; opacity:.35;
+    }
+
+    .lane-title {
+      position:absolute; left:80px; top:8px; font-size:14px;
+      background:#000; padding:5px 10px; border-radius:8px; z-index:5;
+    }
+
+    .checkpoint {
+      position:absolute; top:5px; width:90px; height:500px;
+      border-left:2px solid rgba(255,255,255,.25);
+      text-align:center; color:#e5e7eb; font-size:13px;
+      z-index:3;
+    }
+
+    .checkpoint span {
+      background:#000; padding:6px; border-radius:8px;
+    }
+
+    .vehicle {
+      position:absolute; left:-160px; width:120px; height:70px;
+      cursor:pointer; z-index:10;
+    }
+
+    .vehicle img { width:120px; height:auto; }
+    .vehicle:hover { transform:scale(1.15); }
+
+    #details {
+      width:25vw; height:520px; margin-top:20px; padding:15px;
+      background:#111827; border-left:2px solid #374151; overflow:auto;
+    }
+
+    .layer {
+      background:#1f2937; margin-bottom:12px; padding:10px;
+      border-radius:8px; border:1px solid #374151;
+    }
+
+    .layer h3 { margin:0 0 8px 0; color:#93c5fd; }
+    .kv { font-size:13px; margin:4px 0; color:#e5e7eb; }
+  </style>
+</head>
+
+<body>
+
+<header>
+  <h1>Packet Highway 2D</h1>
+  <p id="stats">Waiting for packets...</p>
+</header>
+
+<div id="dashboard">
+  HTTPS: <span id="httpsCount">0</span> |
+  DNS: <span id="dnsCount">0</span> |
+  SSH: <span id="sshCount">0</span> |
+  ICMP: <span id="icmpCount">0</span> |
+  HTTP: <span id="httpCount">0</span> |
+  TCP: <span id="tcpCount">0</span> |
+  UDP: <span id="udpCount">0</span> |
+  OTHER: <span id="otherCount">0</span> |
+  PPS: <span id="ppsCount">0</span> |
+  Bandwidth/sec: <span id="bandwidthCount">0 KB/s</span>
+</div>
+
+<div id="alert">Status: Normal Traffic</div>
+
+<div id="main">
+  <div id="road">
+    <div class="checkpoint" style="left:15%"><span>🌐 Internet</span></div>
+    <div class="checkpoint" style="left:35%"><span>🔥 Firewall</span></div>
+    <div class="checkpoint" style="left:55%"><span>⚖️ Load Balancer</span></div>
+    <div class="checkpoint" style="left:75%"><span>🖥️ Server</span></div>
+
+    <div class="lane"><span class="lane-title">HTTPS Lane</span></div>
+    <div class="lane"><span class="lane-title">DNS Lane</span></div>
+    <div class="lane"><span class="lane-title">SSH Lane</span></div>
+    <div class="lane"><span class="lane-title">ICMP Lane</span></div>
+    <div class="lane"><span class="lane-title">HTTP / TCP / UDP / OTHER Lane</span></div>
+  </div>
+
+  <div id="details">
+    <h2>Traffic Details</h2>
+    <p>Click any vehicle to see packet details layer-wise.</p>
+
+    <div class="layer">
+      <h3>Top Source IPs</h3>
+      <div id="topSources">Waiting...</div>
+    </div>
+
+    <div class="layer">
+      <h3>Top Destination IPs</h3>
+      <div id="topDestinations">Waiting...</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const ws = new WebSocket("ws://localhost:8000/ws");
+const road = document.getElementById("road");
+const stats = document.getElementById("stats");
+const details = document.getElementById("details");
+const alertBox = document.getElementById("alert");
+
+let packetCount = 0;
+let bytesTotal = 0;
+let sourceMap = {};
+let destinationMap = {};
+let lastPacketCount = 0;
+let lastBytesTotal = 0;
+let icmpWindow = 0;
+let synWindow = 0;
+
+const counters = {
+  HTTPS:0, DNS:0, SSH:0, ICMP:0, HTTP:0, TCP:0, UDP:0, OTHER:0
+};
+
+const vehicleMap = {
+  HTTPS:{ name:"HTTPS Bus", img:"assets/bus.png", lane:0 },
+  DNS:{ name:"DNS Bike", img:"assets/bike.png", lane:1 },
+  SSH:{ name:"SSH Taxi", img:"assets/taxi.png", lane:2 },
+  ICMP:{ name:"ICMP Police", img:"assets/police.png", lane:3 },
+  HTTP:{ name:"HTTP Truck", img:"assets/truck.png", lane:4 },
+  TCP:{ name:"TCP Car", img:"assets/car.png", lane:4 },
+  UDP:{ name:"UDP Van", img:"assets/van.png", lane:4 },
+  OTHER:{ name:"Other Car", img:"assets/car.png", lane:4 }
+};
+
+ws.onopen = () => {
+  stats.innerText = "Connected. Open websites to see live traffic.";
+};
+
+ws.onerror = () => {
+  stats.innerText = "WebSocket error. Backend not connected.";
+};
+
+ws.onmessage = (event) => {
+  const packet = JSON.parse(event.data);
+
+  packetCount++;
+  bytesTotal += packet.size;
+
+  sourceMap[packet.src] = (sourceMap[packet.src] || 0) + 1;
+  destinationMap[packet.dst] = (destinationMap[packet.dst] || 0) + 1;
+
+  if (packet.protocol === "ICMP") icmpWindow++;
+  if (packet.tcp_flags && packet.tcp_flags.includes("S")) synWindow++;
+
+  if (counters[packet.protocol] !== undefined) counters[packet.protocol]++;
+  else counters.OTHER++;
+
+  updateDashboard();
+  updateTopTalkers();
+
+  stats.innerText =
+    `Packets: ${packetCount} | Bytes: ${bytesTotal} | Last: ${packet.protocol}`;
+
+  if (packetCount % 20 === 0) {
+    createVehicle(packet);
+  }
+};
+
+function updateDashboard() {
+  httpsCount.innerText = counters.HTTPS;
+  dnsCount.innerText = counters.DNS;
+  sshCount.innerText = counters.SSH;
+  icmpCount.innerText = counters.ICMP;
+  httpCount.innerText = counters.HTTP;
+  tcpCount.innerText = counters.TCP;
+  udpCount.innerText = counters.UDP;
+  otherCount.innerText = counters.OTHER;
+}
+
+setInterval(() => {
+  const pps = packetCount - lastPacketCount;
+  const bytesPerSec = bytesTotal - lastBytesTotal;
+
+  lastPacketCount = packetCount;
+  lastBytesTotal = bytesTotal;
+
+  ppsCount.innerText = pps;
+  bandwidthCount.innerText = (bytesPerSec / 1024).toFixed(2) + " KB/s";
+
+  if (icmpWindow > 20) {
+    alertBox.innerText = "🚨 Alert: Possible ICMP Flood";
+    alertBox.style.background = "#7f1d1d";
+  } else if (synWindow > 40) {
+    alertBox.innerText = "🚨 Alert: High SYN Traffic";
+    alertBox.style.background = "#7f1d1d";
+  } else if (pps > 300) {
+    alertBox.innerText = "⚠️ Warning: High Traffic Volume";
+    alertBox.style.background = "#854d0e";
+  } else {
+    alertBox.innerText = "Status: Normal Traffic";
+    alertBox.style.background = "#14532d";
+  }
+
+  icmpWindow = 0;
+  synWindow = 0;
+}, 1000);
+
+function updateTopTalkers() {
+  const topSources = Object.entries(sourceMap).sort((a,b) => b[1]-a[1]).slice(0,5);
+  const topDestinations = Object.entries(destinationMap).sort((a,b) => b[1]-a[1]).slice(0,5);
+
+  const srcBox = document.getElementById("topSources");
+  const dstBox = document.getElementById("topDestinations");
+
+  if (srcBox) {
+    srcBox.innerHTML = topSources.map(i => `<div class="kv">${i[0]} - ${i[1]} packets</div>`).join("");
+  }
+
+  if (dstBox) {
+    dstBox.innerHTML = topDestinations.map(i => `<div class="kv">${i[0]} - ${i[1]} packets</div>`).join("");
+  }
+}
+
+function createVehicle(packet) {
+  const info = vehicleMap[packet.protocol] || vehicleMap.OTHER;
+
+  const vehicle = document.createElement("div");
+  vehicle.className = "vehicle";
+  vehicle.innerHTML = `<img src="${info.img}" alt="${packet.protocol}">`;
+
+  const lane = info.lane;
+  vehicle.style.top = `${lane * 104 + 25}px`;
+
+  vehicle.onclick = () => showPacketDetails(packet);
+
+  road.appendChild(vehicle);
+
+  let x = -160;
+  const speed = Math.min(9, 3 + packet.size / 500);
+
+  const move = setInterval(() => {
+    x += speed;
+    vehicle.style.left = `${x}px`;
+
+    if (x > window.innerWidth) {
+      clearInterval(move);
+      vehicle.remove();
+    }
+  }, 25);
+}
+
+function showPacketDetails(packet) {
+  const info = vehicleMap[packet.protocol] || vehicleMap.OTHER;
+
+  details.innerHTML = `
+    <h2>Traffic Details</h2>
+
+    <div class="layer">
+      <h3>Layer 2 - Data Link</h3>
+      <div class="kv"><b>Source MAC:</b> ${packet.src_mac || "N/A"}</div>
+      <div class="kv"><b>Destination MAC:</b> ${packet.dst_mac || "N/A"}</div>
+    </div>
+
+    <div class="layer">
+      <h3>Layer 3 - Network</h3>
+      <div class="kv"><b>Source IP:</b> ${packet.src}</div>
+      <div class="kv"><b>Destination IP:</b> ${packet.dst}</div>
+      <div class="kv"><b>TTL:</b> ${packet.ttl || "N/A"}</div>
+    </div>
+
+    <div class="layer">
+      <h3>Layer 4 - Transport</h3>
+      <div class="kv"><b>Protocol:</b> ${packet.protocol}</div>
+      <div class="kv"><b>Source Port:</b> ${packet.sport || "N/A"}</div>
+      <div class="kv"><b>Destination Port:</b> ${packet.dport || "N/A"}</div>
+      <div class="kv"><b>TCP Flags:</b> ${packet.tcp_flags || "N/A"}</div>
+      <div class="kv"><b>Packet Size:</b> ${packet.size} bytes</div>
+    </div>
+
+    <div class="layer">
+      <h3>Layer 7 - Application</h3>
+      <div class="kv"><b>Detected App:</b> ${packet.protocol}</div>
+      <div class="kv"><b>Vehicle Type:</b> ${info.name}</div>
+    </div>
+
+    <div class="layer">
+      <h3>Top Source IPs</h3>
+      <div id="topSources">Waiting...</div>
+    </div>
+
+    <div class="layer">
+      <h3>Top Destination IPs</h3>
+      <div id="topDestinations">Waiting...</div>
+    </div>
+  `;
+
+  updateTopTalkers();
+}
+</script>
+
+</body>
+</html>
